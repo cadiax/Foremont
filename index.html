@@ -397,4 +397,931 @@
     </div>
     <div class="tab-content" id="tab-body"></div>
     <div id="log-box">
-      <div class="log-entry">> Terminale
+      <div class="log-entry">> Terminale Vault-Tech inizializzato.</div>
+      <div class="log-entry">> Benvenuto nel Settore 7, Sopravvissuto.</div>
+    </div>
+  </aside>
+</div>
+
+<!-- Schermata Iniziale -->
+<div class="modal-overlay active" id="start-modal">
+  <div class="modal-box" style="text-align:center;">
+    <div class="modal-title">☢ WASTELAND PROTOCOL</div>
+    <p>L'anno è il 2187. Sei uscito dal <strong>Bunker 13</strong> alla ricerca di un <strong>Chip d'Acqua</strong> per salvare la tua comunità. La Zona Contaminata è piena di predoni, mutanti e radiazioni.</p>
+    <p style="font-size:0.85rem; opacity:0.85;">Comandi: <strong>WASD / Frecce</strong> per muoverti • <strong>E</strong> per interagire con NPC, casse e porte • Clic su oggetti in combattimento.</p>
+    <button class="btn" id="btn-start" style="font-size:1.1rem; padding:10px 28px; margin-top:10px;">INIZIA SPEDIZIONE</button>
+  </div>
+</div>
+
+<!-- Modale Dialogo -->
+<div class="modal-overlay" id="dialogue-modal">
+  <div class="modal-box">
+    <div class="modal-title" id="dlg-speaker">NPC</div>
+    <div id="dlg-text" style="line-height:1.5; margin-bottom:12px;"></div>
+    <div class="choices" id="dlg-choices"></div>
+  </div>
+</div>
+
+<!-- Modale Combattimento V.A.T.S. -->
+<div class="modal-overlay" id="combat-modal">
+  <div class="modal-box">
+    <div class="modal-title">⚔ SISTEMA TATTICO V.A.T.S.</div>
+    <div class="enemy-preview">
+      <canvas id="enemy-canvas" width="90" height="90" style="border:1px solid var(--primary); background:#000;"></canvas>
+      <div style="flex:1;">
+        <div style="font-size:1.1rem; font-weight:bold;" id="cmb-enemy-name">Razziatore</div>
+        <div style="font-size:0.85rem;" id="cmb-enemy-hp">HP: 40/40</div>
+        <div class="bar-bg"><div class="bar-fill danger" id="cmb-enemy-bar" style="width:100%;"></div></div>
+        <div style="font-size:0.8rem; margin-top:6px;" id="cmb-msg">Scegli un bersaglio V.A.T.S. o usa un oggetto.</div>
+      </div>
+    </div>
+
+    <div class="vats-grid" id="vats-buttons">
+      <div class="vats-part" data-part="testa"><span>TESTA (Crit x2)</span><strong>60%</strong></div>
+      <div class="vats-part" data-part="torso"><span>TORSO (Sicuro)</span><strong>85%</strong></div>
+      <div class="vats-part" data-part="braccia"><span>BRACCIA (-Danno nemico)</span><strong>75%</strong></div>
+      <div class="vats-part" data-part="gambe"><span>GAMBE (Rallenta)</span><strong>78%</strong></div>
+    </div>
+
+    <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+      <button class="btn" id="cmb-stim">USA STIMPAK (<span id="cmb-stim-cnt">0</span>)</button>
+      <button class="btn" id="cmb-rad">USA RADAWAY (<span id="cmb-rad-cnt">0</span>)</button>
+      <button class="btn" id="cmb-flee">TENTA FUGA</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modale Fine Gioco -->
+<div class="modal-overlay" id="end-modal">
+  <div class="modal-box" style="text-align:center;">
+    <div class="modal-title" id="end-title">FINE</div>
+    <p id="end-desc"></p>
+    <button class="btn" onclick="location.reload()">RICOMINCIA</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  // === SPRITE PERSONAGGIO ===
+  // Carica l'immagine player.png dalla stessa cartella di index.html
+  const playerImg = new Image();
+  let playerImgLoaded = false;
+  playerImg.onload = () => { playerImgLoaded = true; };
+  playerImg.src = 'player.png';
+
+  // === AUDIO SINTETIZZATO (WEB AUDIO API) ===
+  let audioCtx = null;
+  let audioEnabled = false;
+  function playTone(freq, dur, type = 'square', vol = 0.04) {
+    if (!audioEnabled) return;
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + dur);
+  }
+  function sfxClick() { playTone(620, 0.05, 'square', 0.03); }
+  function sfxGeiger() { playTone(1200 + Math.random()*900, 0.015, 'sawtooth', 0.02); }
+  function sfxHit() { playTone(160, 0.14, 'sawtooth', 0.07); }
+  function sfxLaser() { playTone(880, 0.12, 'triangle', 0.05); setTimeout(() => playTone(440, 0.12, 'triangle', 0.04), 50); }
+  function sfxLoot() { playTone(520, 0.08, 'sine', 0.05); setTimeout(() => playTone(780, 0.14, 'sine', 0.05), 80); }
+
+  // === COSTANTI MAPPA ===
+  const TILE = 48;
+  const MAP_W = 36;
+  const MAP_H = 28;
+  // 0: Terra/Sabbia, 1: Muro Rovine, 2: Strada Asfalto, 3: Zona Radioattiva, 4: Acqua Tossica, 5: Pavimento Bunker
+  const map = Array.from({ length: MAP_H }, () => Array(MAP_W).fill(0));
+  const noiseGrid = Array.from({ length: MAP_H }, () => Array.from({ length: MAP_W }, () => Math.random()));
+
+  function buildMap() {
+    for (let y = 0; y < MAP_H; y++) {
+      for (let x = 0; x < MAP_W; x++) {
+        if (x === 0 || y === 0 || x === MAP_W - 1 || y === MAP_H - 1) map[y][x] = 1;
+      }
+    }
+    // Strade principali
+    for (let x = 1; x < MAP_W - 1; x++) { map[13][x] = 2; map[14][x] = 2; }
+    for (let y = 1; y < MAP_H - 1; y++) { map[y][16] = 2; map[y][17] = 2; }
+
+    // Bunker 13 (Alto Sinistra)
+    for (let y = 2; y <= 7; y++) {
+      for (let x = 2; x <= 8; x++) {
+        if (y === 2 || y === 7 || x === 2 || x === 8) map[y][x] = 1;
+        else map[y][x] = 5;
+      }
+    }
+    map[7][5] = 5;
+
+    // Rovine città (Alto Destra)
+    for (let y = 3; y <= 9; y++) {
+      for (let x = 22; x <= 31; x++) {
+        if ((y === 3 || y === 9 || x === 22 || x === 31) && !(y === 9 && x === 26)) map[y][x] = 1;
+        else map[y][x] = 5;
+      }
+    }
+
+    // Accampamento Mercante (Basso Sinistra)
+    for (let y = 18; y <= 23; y++) {
+      for (let x = 4; x <= 10; x++) {
+        if (y === 18 || x === 4 || x === 10) map[y][x] = (Math.random() < 0.7 ? 1 : 0);
+        else map[y][x] = 5;
+      }
+    }
+
+    // Cratere radioattivo e laghetto tossico (Basso Destra)
+    for (let y = 17; y <= 25; y++) {
+      for (let x = 21; x <= 32; x++) {
+        const dx = x - 26.5, dy = y - 21;
+        const d = Math.hypot(dx, dy);
+        if (d < 2.3) map[y][x] = 4;
+        else if (d < 4.8) map[y][x] = 3;
+      }
+    }
+    [[11, 6], [12, 6], [11, 7], [19, 14], [20, 14]].forEach(([x, y]) => { map[y][x] = 3; });
+  }
+  buildMap();
+
+  // === STATO DEL GIOCATORE ===
+  const player = {
+    x: 5 * TILE + TILE / 2,
+    y: 5 * TILE + TILE / 2,
+    facing: 1, // 1 = destra, -1 = sinistra
+    walkFrame: 0,
+    speed: 170,
+    hp: 100,
+    maxHp: 100,
+    rad: 0,
+    caps: 45,
+    xp: 0,
+    lvl: 1,
+    nextXp: 100,
+    atk: 14,
+    weapon: 'Pistola 10mm',
+    inventory: [
+      { id: 'stimpak', name: 'Stimpak', qty: 3, desc: 'Ripristina 40 HP' },
+      { id: 'radaway', name: 'RadAway', qty: 2, desc: 'Riduce RAD del 35%' }
+    ]
+  };
+
+  // === MISSIONI ===
+  const quests = [
+    { id: 'q_chip', title: "Trova il Chip d'Acqua", desc: "Esplora le rovine a Nord-Est per recuperare il Chip d'Acqua del Bunker 13.", done: false },
+    { id: 'q_raiders', title: "Ripulisci la Strada", desc: "Sconfiggi almeno 2 nemici nella Zona Contaminata.", done: false, prog: 0, target: 2 }
+  ];
+
+  // === ENTITÀ (NPC, CASSE, NEMICI) ===
+  const npcs = [
+    { id: 'marcus', name: 'Guardia Marcus', x: 5.5 * TILE, y: 8.5 * TILE, color: '#3b82f6', talked: false },
+    { id: 'lara', name: 'Mercante Lara', x: 7.5 * TILE, y: 20.5 * TILE, color: '#f59e0b', talked: false }
+  ];
+
+  const crates = [
+    { x: 12.5 * TILE, y: 4.5 * TILE, opened: false, loot: { caps: 25, stimpak: 1 } },
+    { x: 26.5 * TILE, y: 5.5 * TILE, opened: false, special: 'chip', loot: { caps: 60, stimpak: 2, radaway: 1 } },
+    { x: 24.5 * TILE, y: 24.5 * TILE, opened: false, loot: { caps: 40, radaway: 2 } },
+    { x: 9.5 * TILE, y: 22.5 * TILE, opened: false, loot: { weapon: 'Fucile Laser (+10 ATK)', atk: 10 } }
+  ];
+
+  const enemies = [
+    { id: 'e1', name: 'Razziatore', type: 'raider', x: 16.5 * TILE, y: 10.5 * TILE, hp: 38, maxHp: 38, atk: 9, xp: 50, caps: 20, alive: true, baseX: 16.5 * TILE },
+    { id: 'e2', name: 'Mutante delle Rovine', type: 'mutant', x: 25.5 * TILE, y: 7.5 * TILE, hp: 62, maxHp: 62, atk: 14, xp: 85, caps: 35, alive: true, baseX: 25.5 * TILE },
+    { id: 'e3', name: 'Drone Guasto', type: 'robot', x: 28.5 * TILE, y: 13.5 * TILE, hp: 50, maxHp: 50, atk: 12, xp: 70, caps: 30, alive: true, baseX: 28.5 * TILE },
+    { id: 'e4', name: 'Razziatore Esperto', type: 'raider', x: 18.5 * TILE, y: 20.5 * TILE, hp: 46, maxHp: 46, atk: 11, xp: 65, caps: 28, alive: true, baseX: 18.5 * TILE }
+  ];
+
+  const particles = Array.from({ length: 65 }, () => ({
+    x: Math.random() * MAP_W * TILE,
+    y: Math.random() * MAP_H * TILE,
+    r: 1 + Math.random() * 2,
+    vx: -10 - Math.random() * 18,
+    vy: 6 + Math.random() * 14,
+    alpha: 0.25 + Math.random() * 0.4
+  }));
+
+  // === INPUT ===
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.key.toLowerCase()] = true;
+    if (e.key.toLowerCase() === 'e' && !isModalOpen()) tryInteract();
+  });
+  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+  document.querySelectorAll('.dpad-btn[data-dir]').forEach(btn => {
+    const dir = btn.dataset.dir;
+    const mapDir = { up: 'w', down: 's', left: 'a', right: 'd' };
+    btn.addEventListener('touchstart', e => { e.preventDefault(); keys[mapDir[dir]] = true; });
+    btn.addEventListener('touchend', e => { e.preventDefault(); keys[mapDir[dir]] = false; });
+  });
+  document.getElementById('btn-mob-act').addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (!isModalOpen()) tryInteract();
+  });
+
+  // === UI & LOG ===
+  let currentTab = 'stat';
+  function logMsg(text) {
+    const box = document.getElementById('log-box');
+    const div = document.createElement('div');
+    div.className = 'log-entry';
+    div.textContent = '> ' + text;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function addItem(id, name, desc, qty = 1) {
+    const existing = player.inventory.find(i => i.id === id);
+    if (existing) existing.qty += qty;
+    else player.inventory.push({ id, name, qty, desc });
+  }
+
+  function getItemQty(id) {
+    const it = player.inventory.find(i => i.id === id);
+    return it ? it.qty : 0;
+  }
+
+  function useItem(id) {
+    const it = player.inventory.find(i => i.id === id);
+    if (!it || it.qty <= 0) return false;
+    if (id === 'stimpak') {
+      player.hp = Math.min(player.maxHp, player.hp + 40);
+      logMsg('Usato Stimpak: +40 HP.');
+      sfxLoot();
+    } else if (id === 'radaway') {
+      player.rad = Math.max(0, player.rad - 35);
+      logMsg('Usato RadAway: radiazioni ridotte del 35%.');
+      sfxLoot();
+    } else {
+      return false;
+    }
+    it.qty--;
+    if (it.qty <= 0) player.inventory = player.inventory.filter(x => x.id !== id);
+    updateUI();
+    return true;
+  }
+
+  function updateUI() {
+    document.getElementById('hdr-hp').textContent = `HP: ${Math.floor(player.hp)}/${player.maxHp}`;
+    document.getElementById('hdr-rad').textContent = `RAD: ${Math.floor(player.rad)}%`;
+    document.getElementById('hdr-caps').textContent = `TAPPI: ${player.caps}`;
+    document.getElementById('hdr-lvl').textContent = `LVL: ${player.lvl}`;
+
+    const body = document.getElementById('tab-body');
+    if (currentTab === 'stat') {
+      const hpPct = (player.hp / player.maxHp) * 100;
+      body.innerHTML = `
+        <div class="stat-row">
+          <div>SALUTE (${Math.floor(player.hp)}/${player.maxHp})</div>
+          <div class="bar-bg"><div class="bar-fill ${hpPct < 30 ? 'danger' : ''}" style="width:${hpPct}%"></div></div>
+        </div>
+        <div class="stat-row">
+          <div>RADIAZIONI (${Math.floor(player.rad)}%)</div>
+          <div class="bar-bg"><div class="bar-fill rad" style="width:${Math.min(100, player.rad)}%"></div></div>
+        </div>
+        <div class="stat-row">
+          <div>ESPERIENZA (${player.xp}/${player.nextXp})</div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${(player.xp/player.nextXp)*100}%"></div></div>
+        </div>
+        <hr style="border-color:var(--primary-dim); margin:12px 0;">
+        <div><strong>ARMA:</strong> ${player.weapon}</div>
+        <div><strong>ATTACCO BASE:</strong> ${player.atk}</div>
+        <div><strong>LIVELLO:</strong> ${player.lvl}</div>
+        <div><strong>TAPPI:</strong> ${player.caps}</div>
+      `;
+    } else if (currentTab === 'inv') {
+      if (player.inventory.length === 0) {
+        body.innerHTML = '<p>Lo zaino è vuoto.</p>';
+      } else {
+        body.innerHTML = player.inventory.map(it => `
+          <div class="inv-item">
+            <div>
+              <strong>${it.name}</strong> (x${it.qty})<br>
+              <small style="opacity:0.8">${it.desc}</small>
+            </div>
+            ${(it.id === 'stimpak' || it.id === 'radaway') ? `<button class="btn" onclick="window.__useItem('${it.id}')">USA</button>` : ''}
+          </div>
+        `).join('');
+      }
+    } else if (currentTab === 'quest') {
+      body.innerHTML = quests.map(q => `
+        <div style="border:1px solid var(--primary-dim); padding:8px; margin-bottom:8px; opacity:${q.done ? 0.6 : 1}">
+          <strong>${q.done ? '✔ [FATTA]' : '◈'} ${q.title}</strong>
+          <div style="font-size:0.8rem; margin-top:4px;">${q.desc}</div>
+          ${q.target ? `<div style="font-size:0.75rem; margin-top:4px;">Progresso: ${q.prog}/${q.target}</div>` : ''}
+        </div>
+      `).join('');
+    }
+  }
+  window.__useItem = useItem;
+
+  document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      sfxClick();
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      currentTab = tab.dataset.tab;
+      updateUI();
+    });
+  });
+
+  document.getElementById('btn-theme').addEventListener('click', e => {
+    sfxClick();
+    document.body.classList.toggle('amber');
+    e.target.textContent = document.body.classList.contains('amber') ? 'CRT: AMBRA' : 'CRT: VERDE';
+  });
+
+  document.getElementById('btn-audio').addEventListener('click', e => {
+    audioEnabled = !audioEnabled;
+    e.target.textContent = audioEnabled ? 'AUDIO: ON' : 'AUDIO: OFF';
+    if (audioEnabled) sfxClick();
+  });
+
+  document.getElementById('btn-start').addEventListener('click', () => {
+    document.getElementById('start-modal').classList.remove('active');
+    sfxClick();
+    updateUI();
+  });
+
+  function isModalOpen() {
+    return document.querySelectorAll('.modal-overlay.active').length > 0;
+  }
+
+  // === DIALOGHI ===
+  function openDialogue(speaker, text, choices) {
+    document.getElementById('dlg-speaker').textContent = speaker;
+    document.getElementById('dlg-text').textContent = text;
+    const chBox = document.getElementById('dlg-choices');
+    chBox.innerHTML = '';
+    choices.forEach(c => {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.style.textAlign = 'left';
+      b.textContent = '> ' + c.label;
+      b.onclick = () => {
+        sfxClick();
+        document.getElementById('dialogue-modal').classList.remove('active');
+        if (c.action) c.action();
+      };
+      chBox.appendChild(b);
+    });
+    document.getElementById('dialogue-modal').classList.add('active');
+  }
+
+  function talkToNpc(npc) {
+    if (npc.id === 'marcus') {
+      const hasChip = getItemQty('chip') > 0;
+      if (hasChip) {
+        openDialogue('Guardia Marcus', "Ce l'hai fatta davvero! Hai trovato il Chip d'Acqua! Il Bunker 13 è salvo grazie a te.", [
+          {
+            label: "Consegna il Chip d'Acqua (Completa il gioco)",
+            action: () => {
+              quests[0].done = true;
+              updateUI();
+              showEnd('VITTORIA!', "Hai consegnato il Chip d'Acqua al Bunker 13. La tua gente sopravvivrà per un'altra generazione nella Zona Contaminata.");
+            }
+          }
+        ]);
+      } else {
+        openDialogue('Guardia Marcus', "Ehi, finalmente fuori! Il nostro depuratore si è guastato. Cerca un Chip d'Acqua nelle rovine a Nord-Est. E fai attenzione alle pozze radioattive a Sud-Est!", [
+          {
+            label: 'Hai qualcosa per aiutarmi?',
+            action: () => {
+              if (!npc.talked) {
+                npc.talked = true;
+                addItem('stimpak', 'Stimpak', 'Ripristina 40 HP', 1);
+                logMsg('Marcus ti ha dato 1 Stimpak.');
+                sfxLoot();
+                updateUI();
+              } else {
+                logMsg('Marcus: "Ti ho già dato tutto quello che potevo."');
+              }
+            }
+          },
+          { label: 'Capito, vado subito.' }
+        ]);
+      }
+    } else if (npc.id === 'lara') {
+      openDialogue('Mercante Lara', "Benvenuto all'emporio del Settore 7. Vuoi fare scorte per il viaggio?", [
+        {
+          label: 'Compra Stimpak (20 Tappi)',
+          action: () => {
+            if (player.caps >= 20) {
+              player.caps -= 20;
+              addItem('stimpak', 'Stimpak', 'Ripristina 40 HP', 1);
+              logMsg('Hai comprato 1 Stimpak.');
+              sfxLoot();
+              updateUI();
+            } else logMsg('Tappi insufficienti!');
+          }
+        },
+        {
+          label: 'Compra RadAway (15 Tappi)',
+          action: () => {
+            if (player.caps >= 15) {
+              player.caps -= 15;
+              addItem('radaway', 'RadAway', 'Riduce RAD del 35%', 1);
+              logMsg('Hai comprato 1 RadAway.');
+              sfxLoot();
+              updateUI();
+            } else logMsg('Tappi insufficienti!');
+          }
+        },
+        { label: 'Alla prossima.' }
+      ]);
+    }
+  }
+
+  // === INTERAZIONE ===
+  function findNearbyTarget() {
+    for (const npc of npcs) {
+      if (Math.hypot(player.x - npc.x, player.y - npc.y) < 58) return { type: 'npc', obj: npc };
+    }
+    for (const c of crates) {
+      if (!c.opened && Math.hypot(player.x - c.x, player.y - c.y) < 52) return { type: 'crate', obj: c };
+    }
+    return null;
+  }
+
+  function tryInteract() {
+    const target = findNearbyTarget();
+    if (!target) return;
+    if (target.type === 'npc') {
+      talkToNpc(target.obj);
+    } else if (target.type === 'crate') {
+      const c = target.obj;
+      c.opened = true;
+      sfxLoot();
+      let summary = [];
+      if (c.loot.caps) { player.caps += c.loot.caps; summary.push(`${c.loot.caps} Tappi`); }
+      if (c.loot.stimpak) { addItem('stimpak', 'Stimpak', 'Ripristina 40 HP', c.loot.stimpak); summary.push(`${c.loot.stimpak} Stimpak`); }
+      if (c.loot.radaway) { addItem('radaway', 'RadAway', 'Riduce RAD del 35%', c.loot.radaway); summary.push(`${c.loot.radaway} RadAway`); }
+      if (c.loot.weapon) {
+        player.weapon = 'Fucile Laser';
+        player.atk += c.loot.atk;
+        summary.push(c.loot.weapon);
+      }
+      if (c.special === 'chip') {
+        addItem('chip', "Chip d'Acqua", "Oggetto missione per il Bunker 13", 1);
+        quests[0].desc = "Torna da Guardia Marcus al Bunker 13 per consegnare il Chip!";
+        summary.push("Chip d'Acqua!");
+      }
+      logMsg('Cassa aperta! Trovato: ' + summary.join(', '));
+      updateUI();
+    }
+  }
+
+  // === COMBATTIMENTO V.A.T.S. ===
+  let activeEnemy = null;
+  let enemyDebuffAtk = 1;
+
+  function drawEnemyPreview(type) {
+    const c = document.getElementById('enemy-canvas');
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 90, 90);
+    g.fillStyle = '#071207';
+    g.fillRect(0, 0, 90, 90);
+
+    g.strokeStyle = 'rgba(57,255,20,0.18)';
+    for (let i = 0; i < 90; i += 15) {
+      g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 90); g.stroke();
+      g.beginPath(); g.moveTo(0, i); g.lineTo(90, i); g.stroke();
+    }
+
+    g.save();
+    g.translate(45, 50);
+    if (type === 'raider') {
+      g.fillStyle = '#8b3a2b';
+      g.fillRect(-14, -10, 28, 30);
+      g.fillStyle = '#d4a373';
+      g.beginPath(); g.arc(0, -20, 11, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#ff4444';
+      g.fillRect(-6, -23, 12, 4);
+    } else if (type === 'mutant') {
+      g.fillStyle = '#4f772d';
+      g.fillRect(-20, -14, 40, 36);
+      g.fillStyle = '#6b9444';
+      g.beginPath(); g.arc(0, -24, 13, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#ffdd00';
+      g.fillRect(-6, -27, 4, 4); g.fillRect(2, -27, 4, 4);
+    } else {
+      g.fillStyle = '#94a3b8';
+      g.beginPath(); g.arc(0, -6, 18, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#38bdf8';
+      g.beginPath(); g.arc(0, -6, 6, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = '#cbd5e1';
+      g.lineWidth = 3;
+      g.beginPath(); g.moveTo(-22, -6); g.lineTo(-14, 18); g.moveTo(22, -6); g.lineTo(14, 18); g.stroke();
+    }
+    g.restore();
+  }
+
+  function startCombat(enemy) {
+    activeEnemy = enemy;
+    enemyDebuffAtk = 1;
+    document.getElementById('cmb-enemy-name').textContent = enemy.name;
+    updateCombatUI('Scegli un bersaglio V.A.T.S.');
+    drawEnemyPreview(enemy.type);
+    document.getElementById('combat-modal').classList.add('active');
+    sfxHit();
+  }
+
+  function updateCombatUI(msg) {
+    if (!activeEnemy) return;
+    document.getElementById('cmb-enemy-hp').textContent = `HP: ${Math.max(0, activeEnemy.hp)}/${activeEnemy.maxHp}`;
+    document.getElementById('cmb-enemy-bar').style.width = `${Math.max(0, (activeEnemy.hp / activeEnemy.maxHp) * 100)}%`;
+    document.getElementById('cmb-msg').textContent = msg;
+    document.getElementById('cmb-stim-cnt').textContent = getItemQty('stimpak');
+    document.getElementById('cmb-rad-cnt').textContent = getItemQty('radaway');
+  }
+
+  function enemyTurn(prefixMsg) {
+    if (!activeEnemy || activeEnemy.hp <= 0) return;
+    const dmg = Math.max(2, Math.round(activeEnemy.atk * enemyDebuffAtk * (0.8 + Math.random() * 0.4)));
+    player.hp = Math.max(0, player.hp - dmg);
+    updateUI();
+    updateCombatUI(`${prefixMsg} ${activeEnemy.name} ti infligge ${dmg} danni!`);
+    if (player.hp <= 0) {
+      document.getElementById('combat-modal').classList.remove('active');
+      showEnd('SEI CADUTO', "Le tue radiazioni e le ferite hanno avuto la meglio nella Zona Contaminata.");
+    }
+  }
+
+  function checkVictory() {
+    if (activeEnemy.hp <= 0) {
+      activeEnemy.alive = false;
+      player.xp += activeEnemy.xp;
+      player.caps += activeEnemy.caps;
+      logMsg(`Sconfitto ${activeEnemy.name}! +${activeEnemy.xp} XP, +${activeEnemy.caps} Tappi.`);
+
+      if (player.xp >= player.nextXp) {
+        player.lvl++;
+        player.xp -= player.nextXp;
+        player.nextXp = Math.round(player.nextXp * 1.4);
+        player.maxHp += 15;
+        player.hp = player.maxHp;
+        player.atk += 4;
+        logMsg(`LIVELLO SUPERATO! Ora sei livello ${player.lvl} (+15 HP max, +4 ATK).`);
+      }
+
+      if (!quests[1].done) {
+        quests[1].prog++;
+        if (quests[1].prog >= quests[1].target) {
+          quests[1].done = true;
+          player.caps += 50;
+          logMsg('MISSIONE COMPLETATA: Ripulisci la Strada! (+50 Tappi)');
+        }
+      }
+
+      document.getElementById('combat-modal').classList.remove('active');
+      activeEnemy = null;
+      sfxLoot();
+      updateUI();
+      return true;
+    }
+    return false;
+  }
+
+  document.querySelectorAll('.vats-part').forEach(el => {
+    el.addEventListener('click', () => {
+      if (!activeEnemy) return;
+      const part = el.dataset.part;
+      const stats = {
+        testa: { hit: 0.60, mult: 2.0 },
+        torso: { hit: 0.85, mult: 1.0 },
+        braccia: { hit: 0.75, mult: 0.85, debuff: 0.65 },
+        gambe: { hit: 0.78, mult: 0.9 }
+      }[part];
+
+      sfxLaser();
+      if (Math.random() <= stats.hit) {
+        const dmg = Math.round(player.atk * stats.mult * (0.85 + Math.random() * 0.3));
+        activeEnemy.hp -= dmg;
+        if (stats.debuff) enemyDebuffAtk = stats.debuff;
+        if (!checkVictory()) enemyTurn(`Colpito (${part.toUpperCase()}) per ${dmg} danni!`);
+      } else {
+        enemyTurn(`Mancato il colpo (${part.toUpperCase()})!`);
+      }
+    });
+  });
+
+  document.getElementById('cmb-stim').addEventListener('click', () => {
+    if (useItem('stimpak')) enemyTurn('Usato Stimpak (+40 HP).');
+  });
+  document.getElementById('cmb-rad').addEventListener('click', () => {
+    if (useItem('radaway')) enemyTurn('Usato RadAway.');
+  });
+  document.getElementById('cmb-flee').addEventListener('click', () => {
+    if (Math.random() < 0.55) {
+      logMsg('Sei riuscito a fuggire dal combattimento!');
+      player.x -= 36;
+      document.getElementById('combat-modal').classList.remove('active');
+      activeEnemy = null;
+    } else {
+      enemyTurn('Fuga fallita!');
+    }
+  });
+
+  function showEnd(title, desc) {
+    document.getElementById('end-title').textContent = title;
+    document.getElementById('end-desc').textContent = desc;
+    document.getElementById('end-modal').classList.add('active');
+  }
+
+  // === RENDERING GRAFICO AVANZATO ===
+  const canvas = document.getElementById('world');
+  const ctx = canvas.getContext('2d');
+  const miniCanvas = document.getElementById('minimap');
+  const mctx = miniCanvas.getContext('2d');
+
+  function resize() {
+    const wrap = document.getElementById('canvas-wrap');
+    canvas.width = wrap.clientWidth;
+    canvas.height = wrap.clientHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function isSolid(px, py) {
+    const tx = Math.floor(px / TILE);
+    const ty = Math.floor(py / TILE);
+    if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return true;
+    const t = map[ty][tx];
+    return t === 1 || t === 4;
+  }
+
+  let time = 0;
+  let lastRadTick = 0;
+
+  function drawTile(tx, ty, x, y) {
+    const t = map[ty][tx];
+    const n = noiseGrid[ty][tx];
+
+    if (t === 0) {
+      ctx.fillStyle = n > 0.6 ? '#4e4230' : (n > 0.3 ? '#463b2b' : '#3f3526');
+      ctx.fillRect(x, y, TILE, TILE);
+      if (n > 0.82) {
+        ctx.fillStyle = '#5c4d35';
+        ctx.fillRect(x + 10, y + 14, 6, 4);
+        ctx.fillRect(x + 30, y + 32, 4, 4);
+      } else if (n < 0.14) {
+        ctx.strokeStyle = '#6b653c';
+        ctx.beginPath();
+        ctx.moveTo(x + 22, y + 30); ctx.lineTo(x + 18, y + 20);
+        ctx.moveTo(x + 22, y + 30); ctx.lineTo(x + 26, y + 19);
+        ctx.stroke();
+      }
+    } else if (t === 1) {
+      ctx.fillStyle = '#2d302e';
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.fillStyle = '#474c48';
+      ctx.fillRect(x + 2, y + 2, TILE - 4, TILE - 12);
+      ctx.fillStyle = '#1d201e';
+      ctx.fillRect(x, y + TILE - 10, TILE, 10);
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.strokeRect(x + 2, y + 2, TILE - 4, TILE - 12);
+    } else if (t === 2) {
+      ctx.fillStyle = '#2b2d30';
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.fillStyle = '#383b3f';
+      if (n > 0.5) ctx.fillRect(x + 4, y + 6, 12, 8);
+      if (ty === 13 && tx % 2 === 0) {
+        ctx.fillStyle = 'rgba(220, 190, 80, 0.45)';
+        ctx.fillRect(x + 8, y + TILE - 3, 28, 4);
+      }
+    } else if (t === 3) {
+      const pulse = 0.25 + 0.12 * Math.sin(time * 3 + tx + ty);
+      ctx.fillStyle = '#363b22';
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.fillStyle = `rgba(170, 255, 0, ${pulse})`;
+      ctx.fillRect(x, y, TILE, TILE);
+    } else if (t === 4) {
+      const wave = Math.sin(time * 2.5 + tx * 0.9 + ty * 0.7) * 0.15;
+      ctx.fillStyle = `rgba(110, 230, 20, ${0.7 + wave})`;
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.arc(x + 24 + Math.sin(time * 2 + tx) * 6, y + 24, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (t === 5) {
+      ctx.fillStyle = '#383e40';
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.strokeRect(x, y, TILE, TILE);
+    }
+  }
+
+  function drawCharacter(x, y, bodyColor, headColor, label, isPlayer = false, isEnemy = false) {
+    // Ombra a terra
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 12, isPlayer ? 18 : 13, isPlayer ? 7 : 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const bob = isPlayer ? Math.sin(player.walkFrame * 10) * 2.5 : Math.sin(time * 3 + x) * 1.2;
+
+    if (isPlayer && playerImgLoaded) {
+      ctx.save();
+      ctx.translate(x, y - 16 + bob);
+      ctx.scale(player.facing, 1);
+      // Mantiene le proporzioni dell'immagine player.png
+      const drawH = 66;
+      const aspect = playerImg.width / playerImg.height || 1;
+      const drawW = drawH * aspect;
+      ctx.drawImage(playerImg, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+
+      if (label) {
+        ctx.font = 'bold 11px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#39ff14';
+        ctx.fillText(label, x, y - 54 + bob);
+      }
+      return;
+    }
+
+    // Disegno procedurale (NPC, Nemici o fallback se player.png manca)
+    ctx.fillStyle = bodyColor;
+    ctx.fillRect(x - 9, y - 8 + bob, 18, 18);
+
+    if (isPlayer) {
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(x - 4, y - 4 + bob, 8, 8);
+    }
+
+    ctx.fillStyle = headColor;
+    ctx.beginPath();
+    ctx.arc(x, y - 14 + bob, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = isEnemy ? '#ff3333' : '#111';
+    ctx.fillRect(x - 4, y - 16 + bob, 8, 3);
+
+    if (label) {
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isEnemy ? '#ff5555' : (isPlayer ? '#39ff14' : '#facc15');
+      ctx.fillText(label, x, y - 28 + bob);
+    }
+  }
+
+  function drawCrate(c) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(c.x - 13, c.y + 4, 26, 8);
+
+    ctx.fillStyle = c.opened ? '#3a3a3a' : (c.special === 'chip' ? '#0ea5e9' : '#b45309');
+    ctx.fillRect(c.x - 12, c.y - 10, 24, 18);
+    ctx.strokeStyle = c.opened ? '#555' : '#fde047';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(c.x - 12, c.y - 10, 24, 18);
+
+    if (!c.opened && c.special === 'chip') {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 18 + Math.sin(time * 5) * 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawMinimap() {
+    mctx.clearRect(0, 0, 130, 130);
+    const sx = 130 / MAP_W;
+    const sy = 130 / MAP_H;
+    for (let y = 0; y < MAP_H; y++) {
+      for (let x = 0; x < MAP_W; x++) {
+        const t = map[y][x];
+        if (t === 1) mctx.fillStyle = '#475569';
+        else if (t === 2) mctx.fillStyle = '#64748b';
+        else if (t === 3) mctx.fillStyle = '#84cc16';
+        else if (t === 4) mctx.fillStyle = '#22c55e';
+        else continue;
+        mctx.fillRect(x * sx, y * sy, sx + 0.5, sy + 0.5);
+      }
+    }
+    mctx.fillStyle = '#ff3333';
+    enemies.forEach(e => {
+      if (e.alive) mctx.fillRect((e.x / TILE) * sx - 2, (e.y / TILE) * sy - 2, 4, 4);
+    });
+    mctx.fillStyle = '#facc15';
+    crates.forEach(c => {
+      if (!c.opened) mctx.fillRect((c.x / TILE) * sx - 2, (c.y / TILE) * sy - 2, 4, 4);
+    });
+    mctx.fillStyle = '#39ff14';
+    mctx.beginPath();
+    mctx.arc((player.x / TILE) * sx, (player.y / TILE) * sy, 3.5, 0, Math.PI * 2);
+    mctx.fill();
+  }
+
+  let lastTs = performance.now();
+  function loop(ts) {
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    time += dt;
+
+    if (!isModalOpen()) {
+      let dx = 0, dy = 0;
+      if (keys['w'] || keys['arrowup']) dy -= 1;
+      if (keys['s'] || keys['arrowdown']) dy += 1;
+      if (keys['a'] || keys['arrowleft']) dx -= 1;
+      if (keys['d'] || keys['arrowright']) dx += 1;
+
+      if (dx !== 0 || dy !== 0) {
+        if (dx < 0) player.facing = -1;
+        else if (dx > 0) player.facing = 1;
+        const len = Math.hypot(dx, dy);
+        dx /= len; dy /= len;
+        const nx = player.x + dx * player.speed * dt;
+        const ny = player.y + dy * player.speed * dt;
+        if (!isSolid(nx, player.y)) player.x = nx;
+        if (!isSolid(player.x, ny)) player.y = ny;
+        player.walkFrame += dt;
+      }
+
+      const ptx = Math.floor(player.x / TILE);
+      const pty = Math.floor(player.y / TILE);
+      if (map[pty] && map[pty][ptx] === 3) {
+        if (time - lastRadTick > 0.7) {
+          lastRadTick = time;
+          player.rad = Math.min(100, player.rad + 2);
+          if (player.rad > 50) player.hp = Math.max(1, player.hp - 1);
+          sfxGeiger();
+          updateUI();
+        }
+      }
+
+      for (const e of enemies) {
+        if (!e.alive) continue;
+        e.x = e.baseX + Math.sin(time * 0.9 + e.y) * 32;
+        if (Math.hypot(player.x - e.x, player.y - e.y) < 30) {
+          startCombat(e);
+          break;
+        }
+      }
+
+      const target = findNearbyTarget();
+      const promptEl = document.getElementById('interact-prompt');
+      if (target) {
+        promptEl.style.display = 'block';
+        promptEl.textContent = target.type === 'npc'
+          ? `Premi [E] per parlare con ${target.obj.name}`
+          : `Premi [E] per aprire la cassa`;
+      } else {
+        promptEl.style.display = 'none';
+      }
+    }
+
+    const camX = Math.max(0, Math.min(MAP_W * TILE - canvas.width, player.x - canvas.width / 2));
+    const camY = Math.max(0, Math.min(MAP_H * TILE - canvas.height, player.y - canvas.height / 2));
+
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.translate(-camX, -camY);
+
+    const startX = Math.max(0, Math.floor(camX / TILE));
+    const endX = Math.min(MAP_W - 1, Math.ceil((camX + canvas.width) / TILE));
+    const startY = Math.max(0, Math.floor(camY / TILE));
+    const endY = Math.min(MAP_H - 1, Math.ceil((camY + canvas.height) / TILE));
+    for (let y = startY; y <= endY; y++) {
+      for (let x = startX; x <= endX; x++) {
+        drawTile(x, y, x * TILE, y * TILE);
+      }
+    }
+
+    crates.forEach(drawCrate);
+    npcs.forEach(n => drawCharacter(n.x, n.y, n.color, '#e2c290', n.name));
+    enemies.forEach(e => {
+      if (!e.alive) return;
+      const col = e.type === 'mutant' ? '#4f772d' : (e.type === 'robot' ? '#94a3b8' : '#8b3a2b');
+      const head = e.type === 'mutant' ? '#6b9444' : (e.type === 'robot' ? '#cbd5e1' : '#d4a373');
+      drawCharacter(e.x, e.y, col, head, e.name, false, true);
+    });
+    drawCharacter(player.x, player.y, '#1d4ed8', '#eab676', 'TU', true);
+
+    particles.forEach(p => {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.x < 0) p.x = MAP_W * TILE;
+      if (p.y > MAP_H * TILE) p.y = 0;
+      ctx.fillStyle = `rgba(210, 235, 180, ${p.alpha})`;
+      ctx.fillRect(p.x, p.y, p.r, p.r);
+    });
+
+    ctx.restore();
+
+    drawMinimap();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
